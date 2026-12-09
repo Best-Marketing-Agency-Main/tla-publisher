@@ -1,0 +1,18 @@
+name: Keep the schedule on
+# GitHub turns off scheduled workflows in a public repo after 60 days with no commits.
+on:
+  schedule:
+    - cron: "0 1 1 * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git config user.name "bma-publisher"
+          git config user.email "bma-publisher@users.noreply.github.com"
+          git commit --allow-empty -m "Keep the schedule on"
+          git push
