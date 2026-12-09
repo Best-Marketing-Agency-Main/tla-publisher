@@ -1,0 +1,103 @@
+name: Publish the Landed site
+# Every 5 minutes, checks the client's repo (pawsitivelyneko/the-landed-agency-site):
+#  - main changed since what www.thelandedagency.sg serves -> build and put it live
+#  - the newest other branch changed since what preview.thelandedagency.sg serves -> build a preview
+# The hosting key lives only in this repo's secrets (Best Marketing's org), never in the client's GitHub.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: publish
+  cancel-in-progress: false
+permissions:
+  contents: read
+env:
+  SRC: pawsitivelyneko/the-landed-agency-site
+jobs:
+  decide:
+    runs-on: ubuntu-latest
+    outputs:
+      live_sha: ${{ steps.d.outputs.live_sha }}
+      preview_ref: ${{ steps.d.outputs.preview_ref }}
+      preview_sha: ${{ steps.d.outputs.preview_sha }}
+    steps:
+      - id: d
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: |
+          set -euo pipefail
+          main=$(gh api "repos/$SRC/branches/main" --jq .commit.sha)
+          live=$(curl -s https://www.thelandedagency.sg/ | grep -o 'data-commit="[0-9a-f]*"' | head -1 | cut -d'"' -f2 || true)
+          echo "main ${main:0:7}, live ${live:-none}"
+          if [ -n "$main" ] && [ "${main:0:7}" != "${live:0:7}" ]; then echo "live_sha=$main" >> "$GITHUB_OUTPUT"; fi
+          # newest branch other than main
+          br=$(gh api "repos/$SRC/branches" --paginate --jq '.[] | select(.name!="main") | .name' | while read -r b; do
+                 d=$(gh api "repos/$SRC/commits/$b" --jq '.commit.committer.date'); echo "$d $b"; done | sort -r | head -1 | cut -d' ' -f2 || true)
+          if [ -n "${br:-}" ]; then
+            bsha=$(gh api "repos/$SRC/branches/$br" --jq .commit.sha)
+            prev=$(curl -s https://preview.thelandedagency.sg/ | grep -o 'data-commit="[0-9a-f]*"' | head -1 | cut -d'"' -f2 || true)
+            echo "newest branch $br ${bsha:0:7}, preview ${prev:-none}"
+            if [ "${bsha:0:7}" != "${prev:0:7}" ] && [ "$bsha" != "$main" ]; then
+              echo "preview_ref=$br" >> "$GITHUB_OUTPUT"; echo "preview_sha=$bsha" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+  live:
+    needs: decide
+    if: needs.decide.outputs.live_sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SRC }}
+          ref: ${{ needs.decide.outputs.live_sha }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check && npx tsc --noEmit
+      - name: Build and put live
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_TOKEN }}
+          WORKERS_CI_COMMIT_SHA: ${{ needs.decide.outputs.live_sha }}
+          WORKERS_CI_BRANCH: main
+        run: |
+          npx opennextjs-cloudflare build
+          npx opennextjs-cloudflare deploy --env production
+      - name: Check the live site serves it
+        run: |
+          want=$(echo "${{ needs.decide.outputs.live_sha }}" | cut -c1-7)
+          for i in $(seq 1 20); do
+            got=$(curl -s "https://www.thelandedagency.sg/?v=$RANDOM" | grep -o 'data-commit="[0-9a-f]*"' | head -1 | cut -d'"' -f2 || true)
+            echo "live serves ${got:-nothing}"; [ "${got:0:7}" = "$want" ] && exit 0; sleep 15
+          done
+          echo "Live site does not show $want" >&2; exit 1
+  preview:
+    needs: decide
+    if: needs.decide.outputs.preview_sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SRC }}
+          ref: ${{ needs.decide.outputs.preview_sha }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check && npx tsc --noEmit
+      - name: Build and put on the preview address
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_TOKEN }}
+          STAGING_NOINDEX: "1"
+          WORKERS_CI_COMMIT_SHA: ${{ needs.decide.outputs.preview_sha }}
+          WORKERS_CI_BRANCH: ${{ needs.decide.outputs.preview_ref }}
+        run: |
+          npx opennextjs-cloudflare build
+          bash scripts/ci/cf-preview-deploy.sh

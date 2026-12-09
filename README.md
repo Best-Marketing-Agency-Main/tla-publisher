@@ -1,6 +1,6 @@
 # tla-publisher
 
-Copies The Landed Agency's website code from the client's GitHub (pawsitivelyneko/the-landed-agency-site) into
+Builds and publishes The Landed Agency website from the client's GitHub repo (pawsitivelyneko/the-landed-agency-site) every 5 minutes.
 `the-landed-agency-site-mirror` every 5 minutes. Cloudflare Workers Builds builds the mirror: `main` goes live on
 www.thelandedagency.sg, every other branch is a preview on preview.thelandedagency.sg.
 
